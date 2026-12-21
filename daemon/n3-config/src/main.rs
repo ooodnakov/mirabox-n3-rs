@@ -562,7 +562,7 @@ impl eframe::App for ConfigApp {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    const CHASSIS_INNER_W: f32 = 432.0;
+                    const CHASSIS_INNER_W: f32 = 412.0;
                     const CHASSIS_OUTER_W: f32 = CHASSIS_INNER_W + 44.0;
                     let pad_x = ((ui.available_width() - CHASSIS_OUTER_W) * 0.5).max(0.0);
 
@@ -572,225 +572,237 @@ impl eframe::App for ConfigApp {
                             ui.add_space(pad_x);
                         }
 
-                        // Fixed-width Hardware Deck Chassis (prevents egui layout oscillation/flicker)
+                        // Fixed-width Hardware Deck Chassis (explicit vertical layout inside)
                         Frame::new()
                             .fill(Color32::from_rgb(17, 24, 39))
                             .corner_radius(CornerRadius::same(20))
                             .stroke(Stroke::new(1.5_f32, Color32::from_rgb(51, 65, 85)))
                             .inner_margin(Margin::same(22))
                             .show(ui, |ui| {
-                                ui.set_width(CHASSIS_INNER_W);
-                                ui.set_max_width(CHASSIS_INNER_W);
+                                ui.vertical(|ui| {
+                                    ui.set_width(CHASSIS_INNER_W);
+                                    ui.set_max_width(CHASSIS_INNER_W);
 
-                                ui.label(
-                                    RichText::new("LCD KEYS (60x60) — Click any tile to edit")
-                                        .size(11.5)
-                                        .color(Color32::from_rgb(148, 163, 184)),
-                                );
-                                ui.add_space(10.0);
-
-                                // 3x2 LCD Key Grid (3 * 112 + 2 * 18 = 372, centered in 432 -> 30px left pad)
-                                ui.horizontal(|ui| {
-                                    ui.add_space(30.0);
-                                    egui::Grid::new("n3_lcd_grid")
-                                        .spacing(Vec2::new(18.0, 16.0))
-                                        .show(ui, |ui| {
-                                            for row in 0..2 {
-                                                for col in 0..3 {
-                                                    let slot = row * 3 + col;
-                                                    let selected =
-                                                        self.selection == Selection::Key(slot);
-                                                    let tex = self.tile_texture(
-                                                        ctx,
-                                                        self.active_screen,
-                                                        slot,
-                                                    );
-
-                                                    let tile_frame = Frame::new()
-                                                        .fill(Color32::from_rgb(11, 17, 32))
-                                                        .corner_radius(CornerRadius::same(14))
-                                                        .stroke(Stroke::new(
-                                                            if selected { 3.0_f32 } else { 1.5_f32 },
-                                                            if selected {
-                                                                Color32::from_rgb(34, 211, 238)
-                                                            } else {
-                                                                Color32::from_rgb(51, 65, 85)
-                                                            },
-                                                        ))
-                                                        .inner_margin(Margin::same(8));
-
-                                                    let inner = tile_frame.show(ui, |ui| {
-                                                        ui.set_min_size(Vec2::splat(96.0));
-                                                        ui.set_max_size(Vec2::splat(96.0));
-                                                        if let Some(t) = tex {
-                                                            ui.add(
-                                                                egui::Image::new((
-                                                                    t.id(),
-                                                                    Vec2::splat(96.0),
-                                                                ))
-                                                                .corner_radius(
-                                                                    CornerRadius::same(10),
-                                                                ),
-                                                            );
-                                                        } else {
-                                                            ui.label(format!("Key {}", slot + 1));
-                                                        }
-                                                    });
-
-                                                    let click = ui.interact(
-                                                        inner.response.rect,
-                                                        ui.id().with(("lcd_tile", slot)),
-                                                        egui::Sense::click(),
-                                                    );
-                                                    if click.clicked() {
-                                                        self.selection = Selection::Key(slot);
-                                                    }
-                                                }
-                                                ui.end_row();
-                                            }
-                                        });
-                                });
-
-                                ui.add_space(18.0);
-                                ui.separator();
-                                ui.add_space(12.0);
-
-                                // 3 Rotary Encoders (fixed equal widths: 3 * 136 + 2 * 12 = 432px)
-                                ui.label(
-                                    RichText::new(
-                                        "ROTARY ENCODERS — Click a knob to configure CW / CCW / Push",
-                                    )
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(148, 163, 184)),
-                                );
-                                ui.add_space(8.0);
-
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 12.0;
-                                    let labels = ["Left Knob", "Middle Knob", "Right Knob"];
-                                    for (enc_idx, title) in labels.iter().enumerate() {
-                                        let selected =
-                                            self.selection == Selection::Encoder(enc_idx);
-                                        let enc = self
-                                            .config
-                                            .screens
-                                            .get(self.active_screen)
-                                            .map(|s| &s.encoders[enc_idx]);
-
-                                        let card = Frame::new()
-                                            .fill(Color32::from_rgb(15, 23, 42))
-                                            .corner_radius(CornerRadius::same(12))
-                                            .stroke(Stroke::new(
-                                                if selected { 2.5_f32 } else { 1.0_f32 },
-                                                if selected {
-                                                    Color32::from_rgb(34, 211, 238)
-                                                } else {
-                                                    Color32::from_rgb(51, 65, 85)
-                                                },
-                                            ))
-                                            .inner_margin(Margin::same(10));
-
-                                        let inner = card.show(ui, |ui| {
-                                            ui.set_width(116.0);
-                                            ui.set_max_width(116.0);
-                                            ui.vertical(|ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(*title)
-                                                            .strong()
-                                                            .size(12.5)
-                                                            .color(Color32::WHITE),
-                                                    )
-                                                    .truncate(),
-                                                );
-                                                ui.add_space(3.0);
-                                                if let Some(e) = enc {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!(
-                                                                "CW: {}",
-                                                                short_enc(&e.cw)
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(Color32::from_rgb(56, 189, 248)),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!(
-                                                                "CCW: {}",
-                                                                short_enc(&e.ccw)
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(Color32::from_rgb(129, 140, 248)),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!(
-                                                                "Push: {}",
-                                                                short_key(&e.press)
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(Color32::from_rgb(148, 163, 184)),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                }
-                                            });
-                                        });
-
-                                        let click = ui.interact(
-                                            inner.response.rect,
-                                            ui.id().with(("knob_card", enc_idx)),
-                                            egui::Sense::click(),
-                                        );
-                                        if click.clicked() {
-                                            self.selection = Selection::Encoder(enc_idx);
-                                        }
-                                    }
-                                });
-
-                                ui.add_space(16.0);
-
-                                // Bottom physical nav strip
-                                ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Bottom Physical Keys:")
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(100, 116, 139)),
-                                    );
-                                    ui.label(
-                                        RichText::new("[ < Prev ]   [ Home / Alt ]   [ Next > ]")
+                                        RichText::new("LCD KEYS (60x60) — Click any tile to edit")
                                             .size(11.5)
                                             .color(Color32::from_rgb(148, 163, 184)),
                                     );
-                                });
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                    ui.add_space(10.0);
+
+                                    // 3x2 LCD Key Grid (3 * 112 + 2 * 18 = 372, centered in 412 -> 20px left pad)
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(20.0);
+                                        egui::Grid::new("n3_lcd_grid")
+                                            .spacing(Vec2::new(18.0, 16.0))
+                                            .show(ui, |ui| {
+                                                for row in 0..2 {
+                                                    for col in 0..3 {
+                                                        let slot = row * 3 + col;
+                                                        let selected =
+                                                            self.selection == Selection::Key(slot);
+                                                        let tex = self.tile_texture(
+                                                            ctx,
+                                                            self.active_screen,
+                                                            slot,
+                                                        );
+
+                                                        let tile_frame = Frame::new()
+                                                            .fill(Color32::from_rgb(11, 17, 32))
+                                                            .corner_radius(CornerRadius::same(14))
+                                                            .stroke(Stroke::new(
+                                                                if selected { 3.0_f32 } else { 1.5_f32 },
+                                                                if selected {
+                                                                    Color32::from_rgb(34, 211, 238)
+                                                                } else {
+                                                                    Color32::from_rgb(51, 65, 85)
+                                                                },
+                                                            ))
+                                                            .inner_margin(Margin::same(8));
+
+                                                        let inner = tile_frame.show(ui, |ui| {
+                                                            ui.set_min_size(Vec2::splat(96.0));
+                                                            ui.set_max_size(Vec2::splat(96.0));
+                                                            if let Some(t) = tex {
+                                                                ui.add(
+                                                                    egui::Image::new((
+                                                                        t.id(),
+                                                                        Vec2::splat(96.0),
+                                                                    ))
+                                                                    .corner_radius(
+                                                                        CornerRadius::same(10),
+                                                                    ),
+                                                                );
+                                                            } else {
+                                                                ui.label(format!("Key {}", slot + 1));
+                                                            }
+                                                        });
+
+                                                        let click = ui.interact(
+                                                            inner.response.rect,
+                                                            ui.id().with(("lcd_tile", slot)),
+                                                            egui::Sense::click(),
+                                                        );
+                                                        if click.clicked() {
+                                                            self.selection = Selection::Key(slot);
+                                                        }
+                                                    }
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
+
+                                    ui.add_space(18.0);
+                                    ui.separator();
+                                    ui.add_space(12.0);
+
+                                    // 3 Rotary Encoders (3 * (109 + 20) + 2 * 12 = 411px <= 412px)
                                     ui.label(
-                                        RichText::new("Middle Button Alt Screen:")
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(100, 116, 139)),
+                                        RichText::new(
+                                            "ROTARY ENCODERS — Click a knob to configure CW / CCW / Push",
+                                        )
+                                        .size(11.5)
+                                        .color(Color32::from_rgb(148, 163, 184)),
                                     );
-                                    let alt_idx = self
-                                        .config
-                                        .middle_button_alt_screen
-                                        .min(self.config.screens.len().saturating_sub(1));
-                                    let cur_name = self.config.screens[alt_idx].name.clone();
-                                    egui::ComboBox::from_id_salt("middle_alt_scr")
-                                        .selected_text(format!("{}. {cur_name}", alt_idx + 1))
-                                        .show_ui(ui, |ui| {
-                                            for (i, s) in self.config.screens.iter().enumerate() {
-                                                ui.selectable_value(
-                                                    &mut self.config.middle_button_alt_screen,
-                                                    i,
-                                                    format!("{}. {}", i + 1, s.name),
-                                                );
+                                    ui.add_space(8.0);
+
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 12.0;
+                                        let labels = ["Left Knob", "Middle Knob", "Right Knob"];
+                                        for (enc_idx, title) in labels.iter().enumerate() {
+                                            let selected =
+                                                self.selection == Selection::Encoder(enc_idx);
+                                            let enc = self
+                                                .config
+                                                .screens
+                                                .get(self.active_screen)
+                                                .map(|s| &s.encoders[enc_idx]);
+
+                                            let card = Frame::new()
+                                                .fill(Color32::from_rgb(15, 23, 42))
+                                                .corner_radius(CornerRadius::same(12))
+                                                .stroke(Stroke::new(
+                                                    if selected { 2.5_f32 } else { 1.0_f32 },
+                                                    if selected {
+                                                        Color32::from_rgb(34, 211, 238)
+                                                    } else {
+                                                        Color32::from_rgb(51, 65, 85)
+                                                    },
+                                                ))
+                                                .inner_margin(Margin::same(10));
+
+                                            let inner = card.show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(109.0);
+                                                    ui.set_max_width(109.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(*title)
+                                                                .strong()
+                                                                .size(12.5)
+                                                                .color(Color32::WHITE),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    ui.add_space(3.0);
+                                                    if let Some(e) = enc {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "CW: {}",
+                                                                    short_enc(&e.cw)
+                                                                ))
+                                                                .size(11.0)
+                                                                .color(Color32::from_rgb(
+                                                                    56, 189, 248,
+                                                                )),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "CCW: {}",
+                                                                    short_enc(&e.ccw)
+                                                                ))
+                                                                .size(11.0)
+                                                                .color(Color32::from_rgb(
+                                                                    129, 140, 248,
+                                                                )),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "Push: {}",
+                                                                    short_key(&e.press)
+                                                                ))
+                                                                .size(11.0)
+                                                                .color(Color32::from_rgb(
+                                                                    148, 163, 184,
+                                                                )),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    }
+                                                });
+                                            });
+
+                                            let click = ui.interact(
+                                                inner.response.rect,
+                                                ui.id().with(("knob_card", enc_idx)),
+                                                egui::Sense::click(),
+                                            );
+                                            if click.clicked() {
+                                                self.selection = Selection::Encoder(enc_idx);
                                             }
-                                        });
+                                        }
+                                    });
+
+                                    ui.add_space(16.0);
+
+                                    // Bottom physical nav strip
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Bottom Physical Keys:")
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(100, 116, 139)),
+                                        );
+                                        ui.label(
+                                            RichText::new(
+                                                "[ < Prev ]   [ Home / Alt ]   [ Next > ]",
+                                            )
+                                            .size(11.5)
+                                            .color(Color32::from_rgb(148, 163, 184)),
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Middle Button Alt Screen:")
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(100, 116, 139)),
+                                        );
+                                        let alt_idx = self
+                                            .config
+                                            .middle_button_alt_screen
+                                            .min(self.config.screens.len().saturating_sub(1));
+                                        let cur_name = self.config.screens[alt_idx].name.clone();
+                                        egui::ComboBox::from_id_salt("middle_alt_scr")
+                                            .selected_text(format!("{}. {cur_name}", alt_idx + 1))
+                                            .show_ui(ui, |ui| {
+                                                for (i, s) in
+                                                    self.config.screens.iter().enumerate()
+                                                {
+                                                    ui.selectable_value(
+                                                        &mut self.config.middle_button_alt_screen,
+                                                        i,
+                                                        format!("{}. {}", i + 1, s.name),
+                                                    );
+                                                }
+                                            });
+                                    });
                                 });
                             });
                     });

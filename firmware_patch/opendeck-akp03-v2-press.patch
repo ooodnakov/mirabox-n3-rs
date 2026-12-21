@@ -1,0 +1,22 @@
+diff --git a/src/device.rs b/src/device.rs
+index 09ec25c..f8d19cf 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -127,7 +127,16 @@ pub async fn connect(candidate: &CandidateDevice) -> Result<Device, MirajazzErro
+     .await;
+ 
+     match result {
+-        Ok(device) => Ok(device),
++        Ok(device) => {
++            let device = match candidate.kind {
++                Kind::N3_6602_1002 => device
++                    .with_supports_both_keypress_states(true)
++                    .with_supports_both_encoder_states(true),
++                _ => device,
++            };
++
++            Ok(device)
++        }
+         Err(e) => {
+             log::error!("Error while connecting to device: {e}");
+ 

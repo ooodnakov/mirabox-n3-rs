@@ -1,0 +1,29 @@
+# Cloned upstream reference repos
+refs/
+
+# Downloaded third-party binaries and installers
+tools/
+
+# Downloaded stock/custom firmware images and personal flash dumps
+firmware/
+firmware_patch/out/
+backups/
+
+# Teardown photos downloaded from 4PDA
+docs/teardown/
+
+# Python / OS / IDE noise
+__pycache__/
+*.pyc
+.venv/
+.vscode/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Native Rust / release artifacts
+daemon/target/
+daemon/**/target/
+dist/
+*.zip

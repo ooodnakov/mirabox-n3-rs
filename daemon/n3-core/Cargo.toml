@@ -1,0 +1,13 @@
+[package]
+name = "n3-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared config schema, hotkey/HID parser, icon library, and 60x60 tile renderer for MiraBox StreamDock N3"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+resvg = "0.49"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

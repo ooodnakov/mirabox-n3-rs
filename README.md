@@ -10,8 +10,8 @@ Ultra-low-RAM native Windows Rust daemon, standalone `egui` visual configurator,
 
 | Component | Path | What it does |
 | --- | --- | --- |
-| **`n3-daemon.exe`** | [`daemon/n3-daemon`](daemon/n3-daemon) | Native Win32 tray daemon (~25 MB RAM, 1 process). Direct overlapped Win32 HID transport (`FILE_SHARE_READ \| FILE_SHARE_WRITE`), 60×60 SVG + album-art JPEG renderer (`resvg` + `image`), SMTC Now Playing, NVML GPU + CPU/RAM/Clock telemetry, direct `VoicemeeterRemote64.dll` FFI, and live `config.toml` hot-reload. |
-| **`n3-config.exe`** | [`daemon/n3-config`](daemon/n3-config) | Separate on-demand **`egui`** visual editor (0 MB RAM when closed). Click any of the 6 LCD tiles or 3 rotary knobs to bind actions, preview 60×60 tiles live, drag-and-drop `.exe`/`.png`/`.svg`, and click **Save & Apply** for instant daemon hot-reload. |
+| **`n3-daemon.exe`** | [`daemon/n3-daemon`](daemon/n3-daemon) | Native Win32 tray daemon (~25 MB RAM, 1 process). Direct overlapped Win32 HID transport (`FILE_SHARE_READ \| FILE_SHARE_WRITE`), 60×60 SVG + album-art + **animated GIF/WebP/video** renderer (`resvg` + `image` + optional `ffmpeg`), synchronized **3×2 full-deck video backgrounds**, SMTC Now Playing, NVML GPU + CPU/RAM/Clock telemetry, direct `VoicemeeterRemote64.dll` FFI, and live `config.toml` hot-reload. |
+| **`n3-config.exe`** | [`daemon/n3-config`](daemon/n3-config) | Separate on-demand **`egui`** visual editor (0 MB RAM when closed). Click any of the 6 LCD tiles or 3 rotary knobs to bind actions, preview 60×60 tiles live, drag-and-drop `.exe`/`.png`/`.svg`/`.gif`/`.mp4` (`Shift+Drop` for 3×2 deck video), and click **Save & Apply** for instant daemon hot-reload. |
 | **`n3-core`** | [`daemon/n3-core`](daemon/n3-core) | Shared TOML config schema, Win32 VK + USB HID boot-keyboard chord parser, 23 built-in SVG vector icons, and 60×60 JPEG/RGBA tile renderer. |
 | **V3 Firmware Patcher** | [`firmware_patch/patch_n3_v2.py`](firmware_patch/patch_n3_v2.py) | Offline ARMv7-M Thumb-2 binary patcher for stock `HSV293N3en_0607.150ms.bin` (C*Core CCM4208 Cortex-M4): real Key Down/Up/Long Press, 100 Hz polling, 3 ms encoder FIFO pacing, fast integer JPEG + inline SPI bursts, fixed `CRT KEY` hardware USB keyboard, standalone offline keys, hardware auto-sleep, custom press border, fast boot, and custom USB strings. |
 | **`n3_hwkey.py`** | [`scripts/n3_hwkey.py`](scripts/n3_hwkey.py) | Zero-dependency Windows Python CLI to send genuine physical USB Boot Keyboard reports via V3 firmware `CRT\0\0KEY` (`EP2 / MI_01`) — works in UAC prompts, BIOS, and full-screen apps while coexisting with `n3-daemon`. |
@@ -67,6 +67,11 @@ You can edit your deck visually with `n3-config.exe` or directly in TOML. Every 
 - `voicemeeter_gain` (`master` = `Bus[0]+Bus[1]`, `strip:0..4`, `bus:0..4`, snapped signed `step_db` e.g. `+3.0` CW / `-3.0` CCW)
 - `hotkey` (e.g. `Left` / `Right` video seek, `Ctrl+Tab` / `Ctrl+Shift+Tab` browser tabs)
 - `brightness` (signed `delta`), `switch_screen` (signed `delta`), `hw_key`
+
+### Video & Animated GIF Icons (Per-Key & Full 3×2 Deck)
+- **Per-key animated icons:** Drop any `.gif`, animated `.webp`, or video (`.mp4`, `.webm`, `.mkv`, `.mov`) onto an LCD key in `n3-config` (or set `image_path` in `config.toml`). `.gif`/`.webp` decode natively in Rust; video formats use `ffmpeg` if installed in `PATH`. Optionally enable `label_overlay = true` and tune `anim_fps` (`1..=30`, default `15`).
+- **3×2 Full-Deck Video Background:** Hold **Shift + Drop** any video/GIF/image onto `n3-config` (or set `background_media`, `background_fps`, `background_max_secs` on a screen in `config.toml`) to automatically crop to 3:2 and play synchronously across all 6 LCD keys. Live widgets and keys with their own `image_path` cleanly override individual slots.
+- Frames are pre-encoded once into 60×60 baseline JPEG buffers for the active screen (~2 KB/frame, freed on screen switch) so playback uses ~0% CPU.
 
 ### Example `config.toml` Snippet
 

@@ -52,10 +52,43 @@ fn default_true() -> bool {
 fn default_one() -> i8 {
     1
 }
+pub fn default_anim_fps() -> u8 {
+    15
+}
+fn is_default_anim_fps(v: &u8) -> bool {
+    *v == default_anim_fps()
+}
+pub fn default_bg_fps() -> u8 {
+    10
+}
+fn is_default_bg_fps(v: &u8) -> bool {
+    *v == default_bg_fps()
+}
+pub fn default_max_anim_secs() -> u8 {
+    15
+}
+fn is_default_max_anim_secs(v: &u8) -> bool {
+    *v == default_max_anim_secs()
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ScreenConfig {
     pub name: String,
+    /// Optional video/GIF/image stretched & sliced across all 6 LCD keys (3x2 grid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_media: Option<String>,
+    /// Target FPS for 3x2 background video playback (1..=20, default 10).
+    #[serde(default = "default_bg_fps", skip_serializing_if = "is_default_bg_fps")]
+    pub background_fps: u8,
+    /// Maximum seconds to decode from a background video loop (1..=60, default 15).
+    #[serde(
+        default = "default_max_anim_secs",
+        skip_serializing_if = "is_default_max_anim_secs"
+    )]
+    pub background_max_secs: u8,
     #[serde(default = "default_keys")]
     pub keys: [KeyConfig; 6],
     #[serde(default = "default_encoders")]
@@ -106,6 +139,12 @@ pub struct KeyConfig {
     pub icon: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
+    /// Target FPS when `image_path` points to a video (1..=30, default 15).
+    #[serde(default = "default_anim_fps", skip_serializing_if = "is_default_anim_fps")]
+    pub anim_fps: u8,
+    /// When true, overlays `label` on top of custom image / GIF / video tiles.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub label_overlay: bool,
     #[serde(default = "default_bg_top")]
     pub bg_top: String,
     #[serde(default = "default_bg_bot")]
@@ -122,6 +161,8 @@ impl KeyConfig {
             label: String::new(),
             icon: String::new(),
             image_path: None,
+            anim_fps: default_anim_fps(),
+            label_overlay: false,
             bg_top: "#0F172A".into(),
             bg_bot: "#0F172A".into(),
             stroke: "#1E293B".into(),
@@ -141,6 +182,8 @@ impl KeyConfig {
             label: label.into(),
             icon: icon.into(),
             image_path: None,
+            anim_fps: default_anim_fps(),
+            label_overlay: false,
             bg_top: bg_top.into(),
             bg_bot: bg_bot.into(),
             stroke: stroke.into(),
@@ -153,6 +196,8 @@ impl KeyConfig {
             label: String::new(),
             icon: String::new(),
             image_path: None,
+            anim_fps: default_anim_fps(),
+            label_overlay: false,
             bg_top: "#0F172A".into(),
             bg_bot: "#0F172A".into(),
             stroke: "#38BDF8".into(),
@@ -345,6 +390,9 @@ impl Config {
     pub fn default_generic() -> Self {
         let home = ScreenConfig {
             name: "Home".into(),
+            background_media: None,
+            background_fps: default_bg_fps(),
+            background_max_secs: default_max_anim_secs(),
             keys: [
                 KeyConfig::tile("Prev", "prev", "#1E293B", "#0F172A", "#64748B", KeyAction::MediaPrev),
                 KeyConfig::widget(KeyAction::NowPlaying),
@@ -367,6 +415,9 @@ impl Config {
 
         let apps = ScreenConfig {
             name: "Apps".into(),
+            background_media: None,
+            background_fps: default_bg_fps(),
+            background_max_secs: default_max_anim_secs(),
             keys: [
                 KeyConfig::tile(
                     "Terminal",
@@ -442,6 +493,9 @@ impl Config {
 
         let monitor = ScreenConfig {
             name: "Monitor".into(),
+            background_media: None,
+            background_fps: default_bg_fps(),
+            background_max_secs: default_max_anim_secs(),
             keys: [
                 KeyConfig::widget(KeyAction::SysmonCpu),
                 KeyConfig::widget(KeyAction::SysmonGpu),
@@ -455,6 +509,9 @@ impl Config {
 
         let audio = ScreenConfig {
             name: "Audio".into(),
+            background_media: None,
+            background_fps: default_bg_fps(),
+            background_max_secs: default_max_anim_secs(),
             keys: [
                 KeyConfig::widget(KeyAction::VoicemeeterOutputSwitch),
                 KeyConfig::widget(KeyAction::VoicemeeterOutputMute),
@@ -541,7 +598,10 @@ impl Config {
             self.middle_button_alt_screen = count.saturating_sub(1);
         }
         for scr in &mut self.screens {
+            scr.background_fps = scr.background_fps.clamp(1, 20);
+            scr.background_max_secs = scr.background_max_secs.clamp(1, 60);
             for key in &mut scr.keys {
+                key.anim_fps = key.anim_fps.clamp(1, 30);
                 if let KeyAction::SwitchScreen { index } = &mut key.action {
                     if *index >= count {
                         *index = count.saturating_sub(1);

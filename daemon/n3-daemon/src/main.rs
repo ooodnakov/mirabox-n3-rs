@@ -14,14 +14,17 @@ mod voicemeeter;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use n3_core::config::{config_dir, config_path, Config, EncoderAction, KeyAction};
+use n3_core::anim::{
+    is_animated_media_path, load_grid_clip, load_key_clip, AnimClip, GridAnimClip,
+};
+use n3_core::config::{config_dir, config_path, Config, EncoderAction, KeyAction, ScreenConfig};
 use n3_core::hotkey::parse_hid_chord;
 use n3_core::render::{fnv1a_64, LiveRenderContext, TileRenderer, VmSnapshot};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
@@ -31,6 +34,146 @@ use crate::hid::{build_crt_key_report, DeviceEvent, N3Device};
 use crate::sysmon::{sample_clock, sample_ram, CpuSampler, GpuSampler, SmtcWatcher, TelemetrySnapshot};
 use crate::tray::{run_tray_loop, update_tray_status, TrayCommand, TrayStatus};
 use crate::voicemeeter::{GainTarget, VoiceFxMode, VoiceMeeter};
+
+struct SlotAnim {
+    clip: AnimClip,
+    frame_idx: usize,
+    next_at: Instant,
+}
+
+struct GridAnim {
+    clip: GridAnimClip,
+    frame_idx: usize,
+    next_at: Instant,
+}
+
+struct ScreenAnimations {
+    loaded_screen: Option<usize>,
+    grid: Option<GridAnim>,
+    slots: [Option<SlotAnim>; 6],
+}
+
+impl ScreenAnimations {
+    fn new() -> Self {
+        Self {
+            loaded_screen: None,
+            grid: None,
+            slots: std::array::from_fn(|_| None),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.loaded_screen = None;
+        self.grid = None;
+        self.slots = std::array::from_fn(|_| None);
+    }
+
+    fn ensure_loaded(&mut self, screen_idx: usize, scr: &ScreenConfig, renderer: &TileRenderer) {
+        if self.loaded_screen == Some(screen_idx) {
+            return;
+        }
+        self.clear();
+        let now = Instant::now();
+
+        if let Some(ref raw_bg) = scr.background_media {
+            let expanded = input::expand_env_vars(raw_bg.trim());
+            let bg_path = Path::new(&expanded);
+            if !expanded.is_empty() && bg_path.is_file() {
+                let labels: [Option<&str>; 6] = std::array::from_fn(|i| {
+                    let k = &scr.keys[i];
+                    if k.label_overlay && !k.label.trim().is_empty() {
+                        Some(k.label.as_str())
+                    } else {
+                        None
+                    }
+                });
+                if let Ok(clip) = load_grid_clip(
+                    bg_path,
+                    scr.background_fps,
+                    scr.background_max_secs,
+                    &labels,
+                    renderer,
+                ) {
+                    if let Some(first) = clip.frames.first() {
+                        let delay = Duration::from_millis(first.delay_ms as u64);
+                        self.grid = Some(GridAnim {
+                            clip,
+                            frame_idx: 0,
+                            next_at: now + delay,
+                        });
+                    }
+                }
+            }
+        }
+
+        for (slot, key) in scr.keys.iter().enumerate() {
+            if key.action.is_live_widget() {
+                continue;
+            }
+            if let Some(ref raw_path) = key.image_path {
+                let expanded = input::expand_env_vars(raw_path.trim());
+                let p = Path::new(&expanded);
+                if !expanded.is_empty() && p.is_file() && is_animated_media_path(p) {
+                    let overlay = if key.label_overlay && !key.label.trim().is_empty() {
+                        Some(key.label.as_str())
+                    } else {
+                        None
+                    };
+                    if let Ok(clip) = load_key_clip(p, key.anim_fps, 15, overlay, renderer) {
+                        if let Some(first) = clip.frames.first() {
+                            let delay = Duration::from_millis(first.delay_ms as u64);
+                            self.slots[slot] = Some(SlotAnim {
+                                clip,
+                                frame_idx: 0,
+                                next_at: now + delay,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        self.loaded_screen = Some(screen_idx);
+    }
+
+    fn next_read_timeout(&self, now: Instant) -> Duration {
+        let mut min_wait = Duration::from_millis(50);
+        if let Some(ref g) = self.grid {
+            if g.clip.frames.len() > 1 {
+                let rem = g.next_at.saturating_duration_since(now);
+                min_wait = min_wait.min(rem);
+            }
+        }
+        for s in self.slots.iter().flatten() {
+            if s.clip.frames.len() > 1 {
+                let rem = s.next_at.saturating_duration_since(now);
+                min_wait = min_wait.min(rem);
+            }
+        }
+        min_wait.max(Duration::from_millis(5))
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        if let Some(ref mut g) = self.grid {
+            if g.clip.frames.len() > 1 && now >= g.next_at {
+                g.frame_idx = (g.frame_idx + 1) % g.clip.frames.len();
+                let delay = Duration::from_millis(g.clip.frames[g.frame_idx].delay_ms as u64);
+                g.next_at = now + delay;
+                changed = true;
+            }
+        }
+        for s in self.slots.iter_mut().flatten() {
+            if s.clip.frames.len() > 1 && now >= s.next_at {
+                s.frame_idx = (s.frame_idx + 1) % s.clip.frames.len();
+                let delay = Duration::from_millis(s.clip.frames[s.frame_idx].delay_ms as u64);
+                s.next_at = now + delay;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
 
 struct DaemonState {
     cfg_path: PathBuf,
@@ -47,6 +190,8 @@ struct DaemonState {
     tel: TelemetrySnapshot,
     proc_cache: HashMap<String, bool>,
     renderer: TileRenderer,
+    /// Active screen animated GIF / video clips (decoded on demand, freed on screen switch)
+    anims: ScreenAnimations,
     /// Cached FNV-1a hashes of the last JPEG uploaded to each of the 6 LCD slots
     slot_hashes: [u64; 6],
     /// Static tile JPEG cache keyed by `(screen_idx, slot_idx)` cleared on config reload
@@ -73,6 +218,7 @@ impl DaemonState {
             tel: TelemetrySnapshot::default(),
             proc_cache: HashMap::new(),
             renderer: TileRenderer::new(),
+            anims: ScreenAnimations::new(),
             slot_hashes: [0; 6],
             static_cache: HashMap::new(),
         }
@@ -116,6 +262,7 @@ impl DaemonState {
             self.cfg_mtime = mtime;
             self.screen = self.screen.min(self.num_screens().saturating_sub(1));
             self.static_cache.clear();
+            self.anims.clear();
             self.invalidate_display();
             update_tray_status(self.tray_status(connected));
             (true, brightness_changed)
@@ -183,11 +330,42 @@ impl DaemonState {
         }
     }
 
+    fn ensure_screen_anims(&mut self) {
+        if let Some(scr) = self.config.screens.get(self.screen) {
+            self.anims.ensure_loaded(self.screen, scr, &self.renderer);
+        }
+    }
+
     fn render_slot(&mut self, slot: u8) -> Result<Vec<u8>, String> {
+        self.ensure_screen_anims();
+        let slot_idx = slot as usize;
+
+        // 1. Per-key animated GIF / WebP / video clip
+        if let Some(ref sa) = self.anims.slots[slot_idx] {
+            if let Some(fr) = sa.clip.frames.get(sa.frame_idx) {
+                return Ok(fr.jpeg.clone());
+            }
+        }
+
         let Some(scr) = self.config.screens.get(self.screen) else {
             return Err("invalid screen index".into());
         };
-        let key = &scr.keys[slot as usize];
+        let key = &scr.keys[slot_idx];
+
+        // 2. Screen-wide 3x2 synchronized background video/GIF/wallpaper (unless overridden by live widget or per-key media)
+        let has_key_image = key
+            .image_path
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !key.action.is_live_widget() && !has_key_image {
+            if let Some(ref ga) = self.anims.grid {
+                if let Some(fr) = ga.clip.frames.get(ga.frame_idx) {
+                    return Ok(fr.tiles[slot_idx].clone());
+                }
+            }
+        }
+
         if !key.action.is_live_widget() {
             if let Some(cached) = self.static_cache.get(&(self.screen, slot)) {
                 return Ok(cached.clone());
@@ -211,7 +389,21 @@ impl DaemonState {
             vm: self.vm_snap,
             process_running: &proc_lookup,
         };
-        let jpg = self.renderer.render_key_jpeg(key, &ctx)?;
+        // Expand environment variables on custom static image paths before rendering
+        let expanded_key;
+        let render_key = if let Some(ref p) = key.image_path {
+            if p.contains('%') {
+                let mut cloned = key.clone();
+                cloned.image_path = Some(input::expand_env_vars(p));
+                expanded_key = cloned;
+                &expanded_key
+            } else {
+                key
+            }
+        } else {
+            key
+        };
+        let jpg = self.renderer.render_key_jpeg(render_key, &ctx)?;
         if !key.action.is_live_widget() {
             self.static_cache.insert((self.screen, slot), jpg.clone());
         }
@@ -623,10 +815,15 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
             }
         }
 
-        // 3. Poll HID input with 50ms timeout so 1Hz refresh, config hot-reload & tray commands stay snappy
+        // 3. Poll HID input with dynamic timeout (5..50ms when animating, 50ms when static)
         let mut disconnected = false;
         if let Some(ref dev) = active_dev {
-            match dev.read_event(Duration::from_millis(50)) {
+            let poll_timeout = if state.sleeping {
+                Duration::from_millis(50)
+            } else {
+                state.anims.next_read_timeout(Instant::now())
+            };
+            match dev.read_event(poll_timeout) {
                 Ok(Some(ev)) => {
                     if state.handle_event(ev, dev).is_err() {
                         disconnected = true;
@@ -636,6 +833,15 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                 Err(_) => {
                     disconnected = true;
                 }
+            }
+
+            // 3b. Advance animated GIF / video frames when due
+            if !disconnected
+                && !state.sleeping
+                && state.anims.advance(Instant::now())
+                && state.sync_display(dev).is_err()
+            {
+                disconnected = true;
             }
 
             // 4. Periodic 1Hz config hot-reload + live telemetry refresh

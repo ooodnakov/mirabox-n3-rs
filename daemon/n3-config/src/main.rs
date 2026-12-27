@@ -6,12 +6,13 @@
 //! process launched only when configuring, `n3-daemon.exe` keeps its ~25 MB tray footprint.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, Frame, Margin, RichText, Stroke, TextureHandle,
     TextureOptions, Vec2,
 };
+use n3_core::anim::{is_supported_media_path, is_video_path, load_grid_preview_rgba};
 use n3_core::config::{config_path, Config, EncoderAction, EncoderConfig, KeyAction, KeyConfig};
 use n3_core::hotkey::{parse_hid_chord, parse_vk_chord};
 use n3_core::icons::ICON_PRESETS;
@@ -94,6 +95,7 @@ struct ConfigApp {
     selection: Selection,
     renderer: TileRenderer,
     tex_cache: HashMap<(usize, usize), CachedTex>,
+    bg_preview_cache: HashMap<String, Option<[Vec<u8>; 6]>>,
     status_msg: String,
     status_is_err: bool,
     show_close_confirm: bool,
@@ -117,6 +119,7 @@ impl ConfigApp {
             selection: Selection::Key(0),
             renderer: TileRenderer::new(),
             tex_cache: HashMap::new(),
+            bg_preview_cache: HashMap::new(),
             status_msg,
             status_is_err,
             show_close_confirm: false,
@@ -178,6 +181,7 @@ impl ConfigApp {
                     .active_screen
                     .min(self.config.screens.len().saturating_sub(1));
                 self.tex_cache.clear();
+                self.bg_preview_cache.clear();
                 self.status_msg = "Reloaded config.toml from disk.".into();
                 self.status_is_err = false;
             }
@@ -189,8 +193,20 @@ impl ConfigApp {
     }
 
     fn tile_texture(&mut self, ctx: &egui::Context, scr_idx: usize, slot: usize) -> Option<TextureHandle> {
-        let key = &self.config.screens.get(scr_idx)?.keys[slot];
-        let sig = toml::to_string(key).unwrap_or_default();
+        let scr = self.config.screens.get(scr_idx)?;
+        let key = &scr.keys[slot];
+        let bg_media = scr
+            .background_media
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let sig = format!(
+            "{}|bg={}",
+            toml::to_string(key).unwrap_or_default(),
+            bg_media.as_deref().unwrap_or("")
+        );
         let hash = fnv1a_64(sig.as_bytes());
 
         if let Some(entry) = self.tex_cache.get(&(scr_idx, slot)) {
@@ -199,7 +215,35 @@ impl ConfigApp {
             }
         }
 
-        let rgba = self.renderer.render_key_rgba(key, 96).ok()?;
+        let has_key_img = key
+            .image_path
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+
+        let mut rgba_opt: Option<Vec<u8>> = None;
+        if !key.action.is_live_widget() && !has_key_img {
+            if let Some(ref bg_path) = bg_media {
+                if !self.bg_preview_cache.contains_key(bg_path) {
+                    let loaded = load_grid_preview_rgba(Path::new(bg_path), 96, &self.renderer).ok();
+                    self.bg_preview_cache.insert(bg_path.clone(), loaded);
+                }
+                if let Some(Some(tiles)) = self.bg_preview_cache.get(bg_path) {
+                    let mut tile_rgba = tiles[slot].clone();
+                    if key.label_overlay && !key.label.trim().is_empty() {
+                        let _ = self
+                            .renderer
+                            .composite_label_overlay_rgba(&mut tile_rgba, 96, &key.label);
+                    }
+                    rgba_opt = Some(tile_rgba);
+                }
+            }
+        }
+
+        let rgba = match rgba_opt {
+            Some(v) => v,
+            None => self.renderer.render_key_rgba(key, 96).ok()?,
+        };
         let img = ColorImage::from_rgba_unmultiplied([96, 96], &rgba);
         let handle = ctx.load_texture(
             format!("n3_tile_{scr_idx}_{slot}"),
@@ -217,33 +261,48 @@ impl ConfigApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let (dropped, shift_held) = ctx.input(|i| (i.raw.dropped_files.clone(), i.modifiers.shift));
         let Some(path) = dropped.into_iter().find_map(|f| f.path) else {
             return;
         };
         let path_str = path.to_string_lossy().into_owned();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let is_media = is_supported_media_path(&path);
+
+        // Shift + Drop media sets the synchronized 3x2 full-deck background for the current screen
+        if shift_held && is_media {
+            if let Some(scr) = self.config.screens.get_mut(self.active_screen) {
+                scr.background_media = Some(path_str.clone());
+                self.bg_preview_cache.remove(&path_str);
+                self.tex_cache.clear();
+                self.status_msg = format!("Set 3x2 deck background media: {path_str}");
+                self.status_is_err = false;
+            }
+            return;
+        }
 
         match self.selection {
             Selection::Encoder(_) => {
-                self.status_msg = "Select an LCD key first to bind a dropped file or image.".into();
+                if is_media {
+                    self.status_msg =
+                        "Select an LCD key to drop media onto it (or Shift+Drop for 3x2 deck background)."
+                            .into();
+                } else {
+                    self.status_msg = "Select an LCD key first to bind a dropped file.".into();
+                }
                 self.status_is_err = true;
             }
             Selection::Key(slot) => {
                 if let Some(scr) = self.config.screens.get_mut(self.active_screen) {
                     let key = &mut scr.keys[slot];
-                    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg") {
+                    if is_media {
                         if key.action.is_live_widget() {
                             self.status_msg =
-                                "Live widgets render dynamically and ignore custom image paths.".into();
+                                "Live widgets render dynamically and ignore custom image/video paths."
+                                    .into();
                             self.status_is_err = true;
                         } else {
                             key.image_path = Some(path_str.clone());
-                            self.status_msg = format!("Set custom icon image: {path_str}");
+                            self.status_msg = format!("Set Key {} media: {path_str}", slot + 1);
                             self.status_is_err = false;
                         }
                     } else {
@@ -488,7 +547,7 @@ impl eframe::App for ConfigApp {
                     ui.label(RichText::new(&self.status_msg).color(color).size(12.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new("Tip: Drag & drop .exe or .png/.svg onto this window | Ctrl+S to Save")
+                            RichText::new("Drop .mp4/.gif/.png/.exe (Shift+Drop = 3x2 Deck Video) | Ctrl+S Save")
                                 .color(Color32::from_rgb(100, 116, 139))
                                 .size(11.5),
                         );
@@ -524,7 +583,67 @@ impl eframe::App for ConfigApp {
                                 .desired_width((ui.available_width() - 8.0).max(100.0)),
                         );
                     });
+
+                    // 3x2 Full-Deck Video / GIF / Wallpaper controls for active screen
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(
+                        RichText::new(if scr.background_media.is_some() {
+                            "3x2 Deck Video / Wallpaper (Active)"
+                        } else {
+                            "3x2 Deck Video / Wallpaper"
+                        })
+                        .size(12.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                    )
+                    .id_salt(("bg_media_hdr", self.active_screen))
+                    .default_open(scr.background_media.is_some())
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("Plays one video/GIF/image sliced across all 6 LCD keys (or Shift+Drop file):")
+                                .size(11.0)
+                                .color(Color32::from_rgb(100, 116, 139)),
+                        );
+                        let mut bg_buf = scr.background_media.clone().unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut bg_buf)
+                                        .desired_width((ui.available_width() - 56.0).max(120.0)),
+                                )
+                                .changed()
+                            {
+                                scr.background_media = if bg_buf.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(bg_buf.clone())
+                                };
+                            }
+                            if scr.background_media.is_some() && ui.button("Clear").clicked() {
+                                scr.background_media = None;
+                            }
+                        });
+                        if let Some(ref p) = scr.background_media {
+                            if is_video_path(Path::new(p.trim())) {
+                                ui.add(
+                                    egui::Slider::new(&mut scr.background_fps, 1..=20)
+                                        .suffix(" fps")
+                                        .text("Video FPS"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut scr.background_max_secs, 1..=60)
+                                        .suffix(" s")
+                                        .text("Max loop"),
+                                );
+                            }
+                        }
+                    });
                     ui.separator();
+
+                    let screen_has_bg = scr
+                        .background_media
+                        .as_deref()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
 
                     ui.push_id((self.active_screen, self.selection), |ui| {
                         match self.selection {
@@ -534,7 +653,12 @@ impl eframe::App for ConfigApp {
                                         .color(Color32::from_rgb(56, 189, 248)),
                                 );
                                 ui.add_space(6.0);
-                                draw_key_inspector(ui, &mut scr.keys[slot], &screen_names);
+                                draw_key_inspector(
+                                    ui,
+                                    &mut scr.keys[slot],
+                                    &screen_names,
+                                    screen_has_bg,
+                                );
                             }
                             Selection::Encoder(enc) => {
                                 let title = match enc {
@@ -1057,7 +1181,12 @@ fn draw_key_action_fields(ui: &mut egui::Ui, action: &mut KeyAction, screen_name
     }
 }
 
-fn draw_key_inspector(ui: &mut egui::Ui, key: &mut KeyConfig, screen_names: &[String]) {
+fn draw_key_inspector(
+    ui: &mut egui::Ui,
+    key: &mut KeyConfig,
+    screen_names: &[String],
+    screen_has_bg: bool,
+) {
     ui.label(RichText::new("Action").strong());
     draw_key_action_fields(ui, &mut key.action, screen_names, "key");
 
@@ -1109,10 +1238,16 @@ fn draw_key_inspector(ui: &mut egui::Ui, key: &mut KeyConfig, screen_names: &[St
         });
 
     ui.add_space(4.0);
-    ui.label("Custom Image Path (.png / .jpg / .svg — overrides vector icon):");
+    ui.label("Custom Icon / GIF / Video (.png .jpg .svg .gif .webp .mp4 .webm):");
     let mut img_buf = key.image_path.clone().unwrap_or_default();
     ui.horizontal(|ui| {
-        if ui.text_edit_singleline(&mut img_buf).changed() {
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut img_buf)
+                    .desired_width((ui.available_width() - 56.0).max(120.0)),
+            )
+            .changed()
+        {
             key.image_path = if img_buf.trim().is_empty() {
                 None
             } else {
@@ -1123,6 +1258,18 @@ fn draw_key_inspector(ui: &mut egui::Ui, key: &mut KeyConfig, screen_names: &[St
             key.image_path = None;
         }
     });
+    if let Some(ref p) = key.image_path {
+        if is_video_path(Path::new(p.trim())) {
+            ui.add(
+                egui::Slider::new(&mut key.anim_fps, 1..=30)
+                    .suffix(" fps")
+                    .text("Video FPS"),
+            );
+        }
+    }
+    if key.image_path.is_some() || screen_has_bg {
+        ui.checkbox(&mut key.label_overlay, "Overlay label text on video / image");
+    }
 
     ui.add_space(6.0);
     ui.label("Color Palette Presets:");

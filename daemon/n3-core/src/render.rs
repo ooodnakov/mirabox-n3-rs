@@ -173,7 +173,12 @@ impl TileRenderer {
         if let Some(ref img_path) = key.image_path {
             let trimmed = img_path.trim();
             if !trimmed.is_empty() {
-                if let Ok(jpg) = self.render_image_file_to_jpeg(Path::new(trimmed)) {
+                let overlay = if key.label_overlay && !key.label.trim().is_empty() {
+                    Some(key.label.as_str())
+                } else {
+                    None
+                };
+                if let Ok(jpg) = self.render_image_file_to_jpeg(Path::new(trimmed), overlay) {
                     return Ok(jpg);
                 }
             }
@@ -226,12 +231,17 @@ impl TileRenderer {
             process_running: &never_running,
         };
 
-        // Fast path: render custom image file or SVG directly at target preview size
+        // Fast path: render custom image/video/GIF file directly at target preview size
         if !key.action.is_live_widget() {
             if let Some(ref img_path) = key.image_path {
                 let p = Path::new(img_path.trim());
                 if !img_path.trim().is_empty() && p.is_file() {
-                    if let Ok(rgba) = self.render_image_file_to_rgba(p, size) {
+                    let overlay = if key.label_overlay && !key.label.trim().is_empty() {
+                        Some(key.label.as_str())
+                    } else {
+                        None
+                    };
+                    if let Ok(rgba) = crate::anim::load_media_preview_rgba(p, size, overlay, self) {
                         return Ok(rgba);
                     }
                 }
@@ -279,7 +289,11 @@ impl TileRenderer {
         self.render_svg_to_rgba(&svg, size)
     }
 
-    pub fn render_image_file_to_jpeg(&self, path: &Path) -> Result<Vec<u8>, String> {
+    pub fn render_image_file_to_jpeg(
+        &self,
+        path: &Path,
+        label_overlay: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         if path
             .extension()
             .and_then(|e| e.to_str())
@@ -295,7 +309,103 @@ impl TileRenderer {
             N3_TILE_PX,
             FilterType::Triangle,
         );
-        encode_rgb_jpeg(&cropped.to_rgb8().into_raw())
+        let mut rgb = cropped.to_rgb8().into_raw();
+        if let Some(lbl) = label_overlay {
+            self.composite_label_overlay_rgb(&mut rgb, N3_TILE_PX, lbl)?;
+        }
+        encode_rgb_jpeg(&rgb)
+    }
+
+    /// Composite a subtle dark bottom scrim + bold white label onto an RGB24 square buffer (`size x size`).
+    pub fn composite_label_overlay_rgb(
+        &self,
+        rgb: &mut [u8],
+        size: u32,
+        label: &str,
+    ) -> Result<(), String> {
+        let lbl = esc(&trunc(label, 9));
+        if lbl.is_empty() {
+            return Ok(());
+        }
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <defs>
+    <linearGradient id="scrim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="50%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.82"/>
+    </linearGradient>
+  </defs>
+  <rect width="144" height="144" fill="url(#scrim)"/>
+  <text x="72" y="130" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="800" font-size="25" fill="#FFFFFF">{lbl}</text>
+</svg>"##
+        );
+        let tree = Tree::from_str(&svg, &self.options).map_err(|e| format!("usvg: {e}"))?;
+        let mut pixmap = Pixmap::new(size, size).ok_or("pixmap alloc failed")?;
+        let sx = size as f32 / tree.size().width();
+        let sy = size as f32 / tree.size().height();
+        resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+        let src = pixmap.data();
+        for i in 0..(size * size) as usize {
+            let sp = i * 4;
+            let dp = i * 3;
+            let a = src[sp + 3] as u16;
+            if a == 0 {
+                continue;
+            }
+            let inv = 255 - a;
+            rgb[dp] = (src[sp] as u16 + (rgb[dp] as u16 * inv) / 255).min(255) as u8;
+            rgb[dp + 1] = (src[sp + 1] as u16 + (rgb[dp + 1] as u16 * inv) / 255).min(255) as u8;
+            rgb[dp + 2] = (src[sp + 2] as u16 + (rgb[dp + 2] as u16 * inv) / 255).min(255) as u8;
+        }
+        Ok(())
+    }
+
+    /// Composite a subtle dark bottom scrim + bold white label onto a straight RGBA8 square buffer.
+    pub fn composite_label_overlay_rgba(
+        &self,
+        rgba: &mut [u8],
+        size: u32,
+        label: &str,
+    ) -> Result<(), String> {
+        let lbl = esc(&trunc(label, 9));
+        if lbl.is_empty() {
+            return Ok(());
+        }
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">
+  <defs>
+    <linearGradient id="scrim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="50%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.82"/>
+    </linearGradient>
+  </defs>
+  <rect width="144" height="144" fill="url(#scrim)"/>
+  <text x="72" y="130" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="800" font-size="25" fill="#FFFFFF">{lbl}</text>
+</svg>"##
+        );
+        let tree = Tree::from_str(&svg, &self.options).map_err(|e| format!("usvg: {e}"))?;
+        let mut pixmap = Pixmap::new(size, size).ok_or("pixmap alloc failed")?;
+        let sx = size as f32 / tree.size().width();
+        let sy = size as f32 / tree.size().height();
+        resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+        let src = pixmap.data();
+        for i in 0..(size * size) as usize {
+            let p = i * 4;
+            let a = src[p + 3] as u16;
+            if a == 0 {
+                continue;
+            }
+            let inv = 255 - a;
+            rgba[p] = (src[p] as u16 + (rgba[p] as u16 * inv) / 255).min(255) as u8;
+            rgba[p + 1] = (src[p + 1] as u16 + (rgba[p + 1] as u16 * inv) / 255).min(255) as u8;
+            rgba[p + 2] = (src[p + 2] as u16 + (rgba[p + 2] as u16 * inv) / 255).min(255) as u8;
+            rgba[p + 3] = 255;
+        }
+        Ok(())
+    }
+
+    pub fn encode_rgb_tile_jpeg(&self, rgb: &[u8]) -> Result<Vec<u8>, String> {
+        encode_rgb_jpeg(rgb)
     }
 
     pub fn render_image_file_to_rgba(&self, path: &Path, size: u32) -> Result<Vec<u8>, String> {

@@ -567,7 +567,9 @@ impl eframe::App for ConfigApp {
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(30, 41, 59))),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     let field_w = (ui.available_width() - 12.0).max(160.0);
                     ui.style_mut().spacing.text_edit_width = field_w;
                     let screen_names: Vec<String> =
@@ -685,7 +687,9 @@ impl eframe::App for ConfigApp {
                     .inner_margin(Margin::same(16)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     const CHASSIS_INNER_W: f32 = 412.0;
                     const CHASSIS_OUTER_W: f32 = CHASSIS_INNER_W + 44.0;
                     let pad_x = ((ui.available_width() - CHASSIS_OUTER_W) * 0.5).max(0.0);
@@ -732,10 +736,14 @@ impl eframe::App for ConfigApp {
                                                         );
 
                                                         let tile_frame = Frame::new()
-                                                            .fill(Color32::from_rgb(11, 17, 32))
+                                                            .fill(if selected {
+                                                                Color32::from_rgb(16, 32, 54)
+                                                            } else {
+                                                                Color32::from_rgb(11, 17, 32)
+                                                            })
                                                             .corner_radius(CornerRadius::same(14))
                                                             .stroke(Stroke::new(
-                                                                if selected { 3.0_f32 } else { 1.5_f32 },
+                                                                2.5_f32,
                                                                 if selected {
                                                                     Color32::from_rgb(34, 211, 238)
                                                                 } else {
@@ -803,10 +811,14 @@ impl eframe::App for ConfigApp {
                                                 .map(|s| &s.encoders[enc_idx]);
 
                                             let card = Frame::new()
-                                                .fill(Color32::from_rgb(15, 23, 42))
+                                                .fill(if selected {
+                                                    Color32::from_rgb(20, 36, 62)
+                                                } else {
+                                                    Color32::from_rgb(15, 23, 42)
+                                                })
                                                 .corner_radius(CornerRadius::same(12))
                                                 .stroke(Stroke::new(
-                                                    if selected { 2.5_f32 } else { 1.0_f32 },
+                                                    2.0_f32,
                                                     if selected {
                                                         Color32::from_rgb(34, 211, 238)
                                                     } else {

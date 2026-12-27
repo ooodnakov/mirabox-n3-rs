@@ -192,6 +192,10 @@ struct DaemonState {
     renderer: TileRenderer,
     /// Active screen animated GIF / video clips (decoded on demand, freed on screen switch)
     anims: ScreenAnimations,
+    /// Last physical user interaction timestamp (for idle screensaver trigger)
+    last_input_at: Instant,
+    /// If screensaver is currently active, stores the screen index to return to on wake
+    screensaver_return_screen: Option<usize>,
     /// Cached FNV-1a hashes of the last JPEG uploaded to each of the 6 LCD slots
     slot_hashes: [u64; 6],
     /// Static tile JPEG cache keyed by `(screen_idx, slot_idx)` cleared on config reload
@@ -219,6 +223,8 @@ impl DaemonState {
             proc_cache: HashMap::new(),
             renderer: TileRenderer::new(),
             anims: ScreenAnimations::new(),
+            last_input_at: Instant::now(),
+            screensaver_return_screen: None,
             slot_hashes: [0; 6],
             static_cache: HashMap::new(),
         }
@@ -261,6 +267,8 @@ impl DaemonState {
             self.config = new_cfg;
             self.cfg_mtime = mtime;
             self.screen = self.screen.min(self.num_screens().saturating_sub(1));
+            self.screensaver_return_screen = None;
+            self.last_input_at = Instant::now();
             self.static_cache.clear();
             self.anims.clear();
             self.invalidate_display();
@@ -446,13 +454,54 @@ impl DaemonState {
         self.sync_display(dev)
     }
 
+    fn maybe_enter_screensaver(&mut self, dev: &N3Device) -> Result<(), String> {
+        if self.sleeping || self.screensaver_return_screen.is_some() {
+            return Ok(());
+        }
+        let timeout = self.config.screensaver_timeout_sec;
+        let Some(ss_idx) = self.config.screensaver_screen else {
+            return Ok(());
+        };
+        if timeout == 0 || ss_idx >= self.num_screens() {
+            return Ok(());
+        }
+        if self.last_input_at.elapsed() >= Duration::from_secs(timeout as u64)
+            && self.screen != ss_idx
+        {
+            let prev = self.screen;
+            self.screensaver_return_screen = Some(prev);
+            self.switch_screen(ss_idx, dev)?;
+        }
+        Ok(())
+    }
+
     fn handle_event(&mut self, ev: DeviceEvent, dev: &N3Device) -> Result<(), String> {
+        let is_active_input = matches!(
+            ev,
+            DeviceEvent::KeyDown(_) | DeviceEvent::EncoderDown(_) | DeviceEvent::EncoderTwist(_, _)
+        );
+        if is_active_input {
+            self.last_input_at = Instant::now();
+        }
+
         if self.sleeping {
-            self.sleeping = false;
-            let _ = dev.wake(self.brightness);
-            self.invalidate_display();
-            self.poll_live_state();
-            self.sync_display(dev)?;
+            if is_active_input {
+                self.sleeping = false;
+                self.screensaver_return_screen = None;
+                let _ = dev.wake(self.brightness);
+                self.invalidate_display();
+                self.poll_live_state();
+                self.sync_display(dev)?;
+            }
+            return Ok(());
+        }
+
+        // Wake from animated screensaver on first physical button press or encoder twist
+        if let Some(prev_screen) = self.screensaver_return_screen {
+            if is_active_input {
+                self.screensaver_return_screen = None;
+                self.switch_screen(prev_screen, dev)?;
+            }
             return Ok(());
         }
 
@@ -701,6 +750,8 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                 Ok(TrayCommand::SwitchScreen(idx)) => {
                     state.screen = idx % state.num_screens();
                     state.sleeping = false;
+                    state.screensaver_return_screen = None;
+                    state.last_input_at = Instant::now();
                     state.invalidate_display();
                     let mut failed = false;
                     if let Some(ref d) = active_dev {
@@ -849,6 +900,9 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                 last_tick = Instant::now();
                 let (_reloaded, br_changed) = state.maybe_reload_config(false, true);
                 if br_changed && !state.sleeping && dev.set_brightness(state.brightness).is_err() {
+                    disconnected = true;
+                }
+                if !disconnected && state.maybe_enter_screensaver(dev).is_err() {
                     disconnected = true;
                 }
                 if !disconnected {

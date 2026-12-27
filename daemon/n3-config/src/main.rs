@@ -939,6 +939,63 @@ impl eframe::App for ConfigApp {
                                                 }
                                             });
                                     });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Idle Screensaver:")
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(100, 116, 139)),
+                                        );
+                                        let cur_ss = match self.config.screensaver_screen {
+                                            Some(idx) if idx < self.config.screens.len() => {
+                                                format!("{}. {}", idx + 1, self.config.screens[idx].name)
+                                            }
+                                            _ => "Off".to_string(),
+                                        };
+                                        egui::ComboBox::from_id_salt("idle_screensaver_scr")
+                                            .width(120.0)
+                                            .selected_text(cur_ss)
+                                            .show_ui(ui, |ui| {
+                                                if ui
+                                                    .selectable_label(
+                                                        self.config.screensaver_screen.is_none(),
+                                                        "Off",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.config.screensaver_screen = None;
+                                                    self.config.screensaver_timeout_sec = 0;
+                                                }
+                                                for (i, s) in
+                                                    self.config.screens.iter().enumerate()
+                                                {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.config.screensaver_screen
+                                                                == Some(i),
+                                                            format!("{}. {}", i + 1, s.name),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.config.screensaver_screen = Some(i);
+                                                        if self.config.screensaver_timeout_sec == 0
+                                                        {
+                                                            self.config.screensaver_timeout_sec =
+                                                                120;
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        if self.config.screensaver_screen.is_some() {
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut self.config.screensaver_timeout_sec,
+                                                )
+                                                .range(10..=3600)
+                                                .suffix(" s"),
+                                            );
+                                        }
+                                    });
                                 });
                             });
                     });
@@ -1395,6 +1452,9 @@ fn remap_screen_indices_swap(cfg: &mut Config, a: usize, b: usize) {
         }
     };
     remap(&mut cfg.middle_button_alt_screen);
+    if let Some(ref mut ss) = cfg.screensaver_screen {
+        remap(ss);
+    }
     for scr in &mut cfg.screens {
         for key in &mut scr.keys {
             if let KeyAction::SwitchScreen { index } = &mut key.action {
@@ -1419,6 +1479,9 @@ fn remap_screen_indices_remove(cfg: &mut Config, removed: usize) {
         }
     };
     remap(&mut cfg.middle_button_alt_screen);
+    if let Some(ref mut ss) = cfg.screensaver_screen {
+        remap(ss);
+    }
     for scr in &mut cfg.screens {
         for key in &mut scr.keys {
             if let KeyAction::SwitchScreen { index } = &mut key.action {

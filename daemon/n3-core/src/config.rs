@@ -18,6 +18,12 @@ pub struct Config {
     /// Screen index toggled by the middle physical bottom button when on Screen 0.
     #[serde(default = "default_middle_alt_screen")]
     pub middle_button_alt_screen: usize,
+    /// Idle seconds before automatically switching to `screensaver_screen` (0 = disabled).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub screensaver_timeout_sec: u32,
+    /// Screen index to display as an animated screensaver when idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screensaver_screen: Option<usize>,
     #[serde(default)]
     pub screens: Vec<ScreenConfig>,
 }
@@ -72,6 +78,9 @@ fn is_default_max_anim_secs(v: &u8) -> bool {
 }
 fn is_false(b: &bool) -> bool {
     !*b
+}
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -577,6 +586,8 @@ impl Config {
             default_brightness: 100,
             brightness_steps: vec![100, 65, 30],
             middle_button_alt_screen: 2,
+            screensaver_timeout_sec: 0,
+            screensaver_screen: None,
             screens: vec![home, apps, monitor, audio],
         }
     }
@@ -596,6 +607,11 @@ impl Config {
         let count = self.screens.len();
         if self.middle_button_alt_screen >= count {
             self.middle_button_alt_screen = count.saturating_sub(1);
+        }
+        if let Some(ref mut ss) = self.screensaver_screen {
+            if *ss >= count {
+                *ss = count.saturating_sub(1);
+            }
         }
         for scr in &mut self.screens {
             scr.background_fps = scr.background_fps.clamp(1, 20);

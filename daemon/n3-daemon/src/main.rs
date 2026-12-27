@@ -266,9 +266,10 @@ impl DaemonState {
             }
             self.config = new_cfg;
             self.cfg_mtime = mtime;
-            self.screen = self.screen.min(self.num_screens().saturating_sub(1));
-            self.screensaver_return_screen = None;
-            self.last_input_at = Instant::now();
+            let max_scr = self.num_screens().saturating_sub(1);
+            self.screen = self.screen.min(max_scr);
+            self.screensaver_return_screen =
+                self.screensaver_return_screen.map(|s| s.min(max_scr));
             self.static_cache.clear();
             self.anims.clear();
             self.invalidate_display();
@@ -530,7 +531,14 @@ impl DaemonState {
                     .get(self.screen)
                     .map(|s| s.keys[k as usize].action.clone())
                 {
-                    self.execute_key_action(&action, dev)?;
+                    if matches!(action, KeyAction::None)
+                        && self.config.screensaver_screen == Some(self.screen)
+                        && self.screen != 0
+                    {
+                        self.switch_screen(0, dev)?;
+                    } else {
+                        self.execute_key_action(&action, dev)?;
+                    }
                 }
             }
 

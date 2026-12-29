@@ -8,7 +8,6 @@ use std::os::windows::ffi::OsStringExt;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
@@ -21,7 +20,7 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -493,9 +492,10 @@ impl N3Device {
         ]))
     }
 
-    /// Blocking overlapped read with timeout.
-    /// Returns `Ok(Some(event))`, `Ok(None)` on timeout/unknown packet, or `Err(...)` on disconnect.
-    pub fn read_event(&self, timeout: Duration) -> Result<Option<DeviceEvent>, String> {
+    /// Continuous blocking overlapped read (intended for a dedicated reader thread).
+    /// Waits indefinitely without cancelling/restarting IRPs until an input report arrives
+    /// or `cancel_io()` / disconnect occurs, eliminating `CancelIoEx` packet-drop races.
+    pub fn read_event_blocking(&self) -> Result<Option<DeviceEvent>, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("device closed".into());
         }
@@ -518,14 +518,7 @@ impl N3Device {
                 if err != ERROR_IO_PENDING {
                     return Err(format!("ReadFile failed: err={err}"));
                 }
-                let ms = timeout.as_millis().min(INFINITE as u128 - 1) as u32;
-                let wait = WaitForSingleObject(self.read_event.0, ms);
-                if wait == WAIT_TIMEOUT {
-                    CancelIoEx(self.handle.0, &ov);
-                    let mut dummy: u32 = 0;
-                    let _ = GetOverlappedResult(self.handle.0, &ov, &mut dummy, 1);
-                    return Ok(None);
-                }
+                let wait = WaitForSingleObject(self.read_event.0, INFINITE);
                 if wait != WAIT_OBJECT_0 {
                     CancelIoEx(self.handle.0, &ov);
                     let mut dummy: u32 = 0;

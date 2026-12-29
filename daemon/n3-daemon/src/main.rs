@@ -17,7 +17,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -172,6 +172,25 @@ impl ScreenAnimations {
             }
         }
         changed
+    }
+
+    /// Guarantee a minimum idle breathing window for the single-threaded N3 MCU after
+    /// uploading a heavy multi-tile frame burst so `ScanKeyMatrix()` never starves.
+    fn enforce_mcu_breathing_room(&mut self, finished_at: Instant, uploaded_tiles: usize) {
+        if uploaded_tiles < 3 {
+            return;
+        }
+        let min_next = finished_at + Duration::from_millis(65);
+        if let Some(ref mut g) = self.grid {
+            if g.next_at < min_next {
+                g.next_at = min_next;
+            }
+        }
+        for s in self.slots.iter_mut().flatten() {
+            if s.next_at < min_next {
+                s.next_at = min_next;
+            }
+        }
     }
 }
 
@@ -433,6 +452,7 @@ impl DaemonState {
             }
         }
         if !rendered.is_empty() {
+            let count = rendered.len();
             let refs: Vec<(u8, &[u8])> = rendered
                 .iter()
                 .map(|(k, _, v)| (*k, v.as_slice()))
@@ -441,6 +461,7 @@ impl DaemonState {
             for (slot, h, _) in rendered {
                 self.slot_hashes[slot as usize] = h;
             }
+            self.anims.enforce_mcu_breathing_room(Instant::now(), count);
         }
         Ok(())
     }
@@ -738,9 +759,32 @@ fn launch_sibling_configurator() {
     input::shell_open(&cfg.to_string_lossy(), None, None);
 }
 
+type HidEventRx = Receiver<Result<DeviceEvent, String>>;
+
+fn spawn_hid_reader(dev: Arc<N3Device>) -> HidEventRx {
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("n3-hid-reader".into())
+        .spawn(move || loop {
+            match dev.read_event_blocking() {
+                Ok(Some(ev)) => {
+                    if ev_tx.send(Ok(ev)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = ev_tx.send(Err(e));
+                    break;
+                }
+            }
+        });
+    ev_rx
+}
+
 fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathBuf) {
     let mut state = DaemonState::new(cfg_path);
-    let mut active_dev: Option<Arc<N3Device>> = None;
+    let mut active_dev: Option<(Arc<N3Device>, HidEventRx)> = None;
     let mut last_tick = Instant::now() - Duration::from_secs(2);
     update_tray_status(state.tray_status(false));
 
@@ -750,7 +794,7 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
             match rx.try_recv() {
                 Ok(TrayCommand::Quit) => {
                     stop.store(true, Ordering::Relaxed);
-                    if let Some(ref d) = active_dev {
+                    if let Some((ref d, _)) = active_dev {
                         d.cancel_io();
                     }
                     return;
@@ -762,7 +806,7 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                     state.last_input_at = Instant::now();
                     state.invalidate_display();
                     let mut failed = false;
-                    if let Some(ref d) = active_dev {
+                    if let Some((ref d, _)) = active_dev {
                         if d.wake(state.brightness).is_err() {
                             failed = true;
                         } else {
@@ -773,7 +817,9 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                         }
                     }
                     if failed {
-                        active_dev = None;
+                        if let Some((d, _)) = active_dev.take() {
+                            d.cancel_io();
+                        }
                         state.invalidate_display();
                     }
                     update_tray_status(state.tray_status(active_dev.is_some()));
@@ -782,7 +828,7 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                     state.brightness = pct.min(100);
                     state.sleeping = false;
                     let mut failed = false;
-                    if let Some(ref d) = active_dev {
+                    if let Some((ref d, _)) = active_dev {
                         if d.wake(state.brightness).is_err() {
                             failed = true;
                         } else {
@@ -793,14 +839,16 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                         }
                     }
                     if failed {
-                        active_dev = None;
+                        if let Some((d, _)) = active_dev.take() {
+                            d.cancel_io();
+                        }
                         state.invalidate_display();
                     }
                     update_tray_status(state.tray_status(active_dev.is_some()));
                 }
                 Ok(TrayCommand::Sleep) => {
                     state.sleeping = true;
-                    if let Some(ref d) = active_dev {
+                    if let Some((ref d, _)) = active_dev {
                         let _ = d.sleep();
                     }
                 }
@@ -817,8 +865,11 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                         state.maybe_reload_config(true, active_dev.is_some());
                     if reloaded {
                         let mut failed = false;
-                        if let Some(ref d) = active_dev {
-                            if br_changed && !state.sleeping && d.set_brightness(state.brightness).is_err() {
+                        if let Some((ref d, _)) = active_dev {
+                            if br_changed
+                                && !state.sleeping
+                                && d.set_brightness(state.brightness).is_err()
+                            {
                                 failed = true;
                             }
                             if !failed {
@@ -829,14 +880,16 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                             }
                         }
                         if failed {
-                            active_dev = None;
+                            if let Some((d, _)) = active_dev.take() {
+                                d.cancel_io();
+                            }
                             state.invalidate_display();
                             update_tray_status(state.tray_status(false));
                         }
                     }
                 }
                 Ok(TrayCommand::Reconnect) => {
-                    if let Some(d) = active_dev.take() {
+                    if let Some((d, _)) = active_dev.take() {
                         d.cancel_io();
                     }
                     state.invalidate_display();
@@ -859,7 +912,8 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
                         state.invalidate_display();
                         state.poll_live_state();
                         if state.sync_display(&dev).is_ok() {
-                            active_dev = Some(dev);
+                            let ev_rx = spawn_hid_reader(dev.clone());
+                            active_dev = Some((dev, ev_rx));
                             update_tray_status(state.tray_status(true));
                             last_tick = Instant::now();
                             continue;
@@ -874,23 +928,37 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
             }
         }
 
-        // 3. Poll HID input with dynamic timeout (5..50ms when animating, 50ms when static)
+        // 3. Wait for & drain ALL queued HID input events from continuous reader thread
         let mut disconnected = false;
-        if let Some(ref dev) = active_dev {
+        if let Some((ref dev, ref ev_rx)) = active_dev {
             let poll_timeout = if state.sleeping {
                 Duration::from_millis(50)
             } else {
                 state.anims.next_read_timeout(Instant::now())
             };
-            match dev.read_event(poll_timeout) {
-                Ok(Some(ev)) => {
+            match ev_rx.recv_timeout(poll_timeout) {
+                Ok(Ok(ev)) => {
                     if state.handle_event(ev, dev).is_err() {
                         disconnected = true;
                     }
                 }
-                Ok(None) => {}
-                Err(_) => {
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
                     disconnected = true;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // Drain any additional burst events immediately (zero missed clicks/twists)
+            while !disconnected {
+                match ev_rx.try_recv() {
+                    Ok(Ok(ev)) => {
+                        if state.handle_event(ev, dev).is_err() {
+                            disconnected = true;
+                        }
+                    }
+                    Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                    }
+                    Err(TryRecvError::Empty) => break,
                 }
             }
 
@@ -923,7 +991,9 @@ fn worker_loop(rx: Receiver<TrayCommand>, stop: Arc<AtomicBool>, cfg_path: PathB
         }
 
         if disconnected {
-            active_dev = None;
+            if let Some((d, _)) = active_dev.take() {
+                d.cancel_io();
+            }
             state.invalidate_display();
             update_tray_status(state.tray_status(false));
             std::thread::sleep(Duration::from_millis(500));
